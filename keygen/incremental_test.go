@@ -79,6 +79,93 @@ func TestWordMatcher(t *testing.T) {
 	}
 }
 
+// Every key must be matched exactly as if it were generated, encoded and compared
+// individually, as missed matches would otherwise go unnoticed.
+func TestIsCandidate(t *testing.T) {
+	tests := []struct {
+		word, regex   string
+		caseSensitive bool
+	}{
+		{word: "a"},
+		{word: "te"},
+		{word: "tE", caseSensitive: true},
+		{word: "+"},
+		{word: "/", caseSensitive: true},
+		{word: "9"},
+		{regex: `^[s5][o0]`},
+		{regex: `(?i)^(ab|x)[/+]?`},
+		{regex: `[048]=$`, caseSensitive: true},
+		{regex: `A.*B{2}`, caseSensitive: true},
+	}
+
+	var publicKeys []Key // from the walker
+	var encoded []string // the same keys, calculated individually
+	walker := newKeyWalker()
+	for range 4 {
+		walker.fill()
+		for i := range walker.public {
+			priv := walker.private(i)
+			publicKeys = append(publicKeys, walker.public[i])
+			encoded = append(encoded, priv.Public().String())
+		}
+	}
+
+	for _, tt := range tests {
+		c := New(Options{CaseSensitive: tt.caseSensitive}, 0)
+		var re *regexp.Regexp
+		if tt.regex != "" {
+			re = regexp.MustCompile(tt.regex)
+			c.RegexpMap[re] = &AtomicCounter{Value: 1}
+		} else {
+			c.WordMap[tt.word] = &AtomicCounter{Value: 1}
+		}
+		w := c.newWorker(nil)
+
+		for i, key := range encoded {
+			if !tt.caseSensitive {
+				key = strings.ToLower(key)
+			}
+			want := strings.HasPrefix(key, tt.word)
+			if re != nil {
+				want = re.MatchString(key)
+			}
+			if got := w.isCandidate(&publicKeys[i]); got != want {
+				t.Fatalf("%+v: isCandidate(%s) = %v, want %v", tt, key, got, want)
+			}
+		}
+	}
+}
+
+// Results from the same starting point are valid keys, but knowing one private key
+// would reveal the others. verifyPair can not detect this.
+func TestResultsAreUnrelated(t *testing.T) {
+	const limit = 1000
+	c := New(Options{Cores: 4}, 0)
+	c.WordMap["a"] = &AtomicCounter{Value: limit}
+	c.WordMap["b"] = &AtomicCounter{Value: limit}
+
+	results := c.CollectToSlice()
+	if len(results) != 2*limit {
+		t.Errorf("got %d results, want %d", len(results), 2*limit)
+	}
+
+	var privates []*big.Int
+	for _, p := range results {
+		raw, err := base64.StdEncoding.DecodeString(p.Private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Reverse(raw)
+		privates = append(privates, new(big.Int).SetBytes(raw))
+	}
+	slices.SortFunc(privates, (*big.Int).Cmp)
+	for i := 1; i < len(privates); i++ {
+		if new(big.Int).Sub(privates[i], privates[i-1]).BitLen() < 128 {
+			t.Fatal("results have related private keys")
+		}
+	}
+}
+
 func TestFindMultiple(t *testing.T) {
 	const limit = 5
 	for _, caseSensitive := range []bool{true, false} {
@@ -89,7 +176,6 @@ func TestFindMultiple(t *testing.T) {
 		c.RegexpMap[re] = &AtomicCounter{Value: limit}
 
 		var ab, x, z int
-		var privates []*big.Int
 		for _, p := range c.CollectToSlice() {
 			key := p.Public
 			if !caseSensitive {
@@ -115,19 +201,9 @@ func TestFindMultiple(t *testing.T) {
 				t.Fatal(err)
 			}
 			verifyPair(PrivateKey(raw), Key(pub))
-			slices.Reverse(raw)
-			privates = append(privates, new(big.Int).SetBytes(raw))
 		}
 		if ab != limit || x != limit || z != limit {
 			t.Errorf("got %d, %d and %d results, want %d of each", ab, x, z, limit)
-		}
-
-		// results must not come from the same starting point
-		slices.SortFunc(privates, (*big.Int).Cmp)
-		for i := 1; i < len(privates); i++ {
-			if new(big.Int).Sub(privates[i], privates[i-1]).BitLen() < 128 {
-				t.Error("results have related private keys")
-			}
 		}
 	}
 }
