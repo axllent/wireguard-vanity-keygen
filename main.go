@@ -59,6 +59,7 @@ func main() {
 	flag.IntVarP(&options.LimitResults, "limit", "l", 1, "limit results to n (exists after)")
 	flag.StringVarP(&options.Timeout, "timeout", "T", "", "quit after n minutes (allowed suffixes: s/m/h) (default \"\")")
 	flag.StringVarP(&jsonFile, "json", "j", "", "write results to JSON file")
+	flag.BoolVarP(&options.Incremental, "incremental", "i", false, "use faster incremental key generation (experimental)")
 	flag.BoolVarP(&showVersion, "version", "v", false, "show app version")
 	flag.BoolVarP(&update, "update", "u", false, "update to latest release")
 
@@ -180,6 +181,7 @@ func main() {
 	fmt.Printf("\nPress Ctrl-c to cancel\n\n")
 
 	var results []keygen.Pair
+	start := time.Now()
 	if !summary && jsonFile == "" {
 		c.Find(func(match keygen.Pair) {
 			fmt.Printf("private: %s   public: %s\n", match.Private, match.Public)
@@ -189,6 +191,13 @@ func main() {
 		for _, match := range results {
 			fmt.Printf("private: %s   public: %s\n", match.Private, match.Public)
 		}
+	}
+
+	if options.Incremental {
+		elapsed := time.Since(start)
+		fmt.Printf("\nTested %s keys in %v (%s per second)\n",
+			keygen.NumberFormat(c.Tested()), elapsed.Round(time.Millisecond),
+			keygen.NumberFormat(int64(float64(c.Tested())/elapsed.Seconds())))
 	}
 
 	if jsonFile != "" {

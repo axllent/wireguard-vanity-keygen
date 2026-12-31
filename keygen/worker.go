@@ -18,6 +18,7 @@ type Options struct {
 	CaseSensitive bool
 	Cores         int
 	Timeout       string
+	Incremental   bool // experimental, see incremental.go
 }
 
 // Cruncher struct
@@ -45,6 +46,7 @@ type Cruncher struct {
 	Abort     atomic.Bool // set to true to abort processing
 	timeout   time.Duration
 	timedOut  atomic.Bool
+	tested    atomic.Int64 // keys tested, incremental search only
 }
 
 // Pair struct
@@ -119,6 +121,10 @@ func (c *Cruncher) crunch(cb func(match Pair), buf []byte) bool {
 // CalculateSpeed returns average calculations per second based
 // on the time per run taken from 2 seconds runtime.
 func (c *Cruncher) CalculateSpeed() (int64, time.Duration) {
+	if c.Incremental {
+		return c.calculateSpeedIncremental()
+	}
+
 	var n int64
 	atomic.StoreInt64(&n, 1)
 	start := time.Now()
@@ -211,6 +217,14 @@ func (c *Cruncher) CollectToSlice() []Pair {
 
 // Find will invoke a callback function for each match to support some interactivity or at least feedback
 func (c *Cruncher) Find(cb func(match Pair)) {
+	if c.Incremental {
+		c.findIncremental(cb)
+		if c.timedOut.Load() {
+			fmt.Printf("Timed out after %v\n", c.timeout)
+		}
+		return
+	}
+
 	var wg sync.WaitGroup
 
 	if c.timeout == time.Duration(0) {

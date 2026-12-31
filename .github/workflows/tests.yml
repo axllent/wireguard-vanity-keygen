@@ -8,8 +8,16 @@ on:
 
 jobs:
   test:
-    name: Test
-    runs-on: ubuntu-latest
+    name: Test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest, flags: -race }
+          - { name: Linux 32-bit, os: ubuntu-latest, goarch: "386" }
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
     steps:
       - uses: actions/checkout@v7
 
@@ -18,4 +26,6 @@ jobs:
           go-version-file: go.mod
 
       - name: Run tests
-        run: go test ./... -v
+        env:
+          GOARCH: ${{ matrix.goarch }}
+        run: go test ./... -v ${{ matrix.flags }}
