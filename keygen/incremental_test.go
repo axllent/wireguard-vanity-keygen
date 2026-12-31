@@ -79,10 +79,10 @@ func TestWordMatcher(t *testing.T) {
 	}
 }
 
-func TestIncrementalFind(t *testing.T) {
+func TestFindMultiple(t *testing.T) {
 	const limit = 5
 	for _, caseSensitive := range []bool{true, false} {
-		c := New(Options{Cores: 4, CaseSensitive: caseSensitive, Incremental: true}, 0)
+		c := New(Options{Cores: 4, CaseSensitive: caseSensitive}, 0)
 		c.WordMap["ab"] = &AtomicCounter{Value: limit}
 		c.WordMap["x/"] = &AtomicCounter{Value: limit}
 		re := regexp.MustCompile(`^z[0-9]`)
@@ -132,8 +132,8 @@ func TestIncrementalFind(t *testing.T) {
 	}
 }
 
-func TestIncrementalTimeout(t *testing.T) {
-	c := New(Options{Cores: 2, Incremental: true}, 100*time.Millisecond)
+func TestTimeout(t *testing.T) {
+	c := New(Options{Cores: 2}, 100*time.Millisecond)
 	c.WordMap["aaaaaaaaaaaaaaaaaaaa"] = &AtomicCounter{Value: 1}
 	start := time.Now()
 	if got := c.CollectToSlice(); len(got) != 0 {
@@ -142,27 +142,4 @@ func TestIncrementalTimeout(t *testing.T) {
 	if !c.timedOut.Load() || time.Since(start) > 5*time.Second {
 		t.Error("search did not time out")
 	}
-}
-
-func benchmarkIncremental(b *testing.B, setup func(c *Cruncher)) {
-	c := New(Options{Incremental: true}, 0)
-	setup(c)
-	w := c.newIncrementalWorker(func(Pair) {})
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i += walkerBatchSize {
-		w.crunch()
-	}
-}
-
-func BenchmarkIncrementalWord(b *testing.B) {
-	benchmarkIncremental(b, func(c *Cruncher) {
-		c.WordMap["abcdefgh"] = &AtomicCounter{Value: 1}
-	})
-}
-
-func BenchmarkIncrementalRegex(b *testing.B) {
-	benchmarkIncremental(b, func(c *Cruncher) {
-		c.RegexpMap[regexp.MustCompile(`(?i)abcdefgh`)] = &AtomicCounter{Value: 1}
-	})
 }

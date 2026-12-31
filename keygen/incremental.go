@@ -1,15 +1,10 @@
 package keygen
 
 import (
-	"bytes"
-	"crypto/ecdh"
 	"encoding/binary"
 	"math/bits"
 	"regexp"
 	"strings"
-	"sync"
-	"sync/atomic"
-	"time"
 
 	"filippo.io/edwards25519"
 	"filippo.io/edwards25519/field"
@@ -112,7 +107,10 @@ func (w *keyWalker) private(i int) PrivateKey {
 	return w.batchStart.add(uint64(i) * walkerStep)
 }
 
-// add returns the private key plus n, as a 256-bit little-endian integer
+// add returns the private key plus n, as a 256-bit little-endian integer.
+//
+// Stepping past the largest clamped key (2^255) is not handled: the chance is
+// negligible, and verifyPair would reject the resulting key.
 func (k PrivateKey) add(n uint64) PrivateKey {
 	carry := n
 	for i := 0; i < KeySize; i += 8 {
@@ -168,8 +166,8 @@ type regexMatcher struct {
 	counter *AtomicCounter
 }
 
-// incrementalWorker is the state of a single incremental search goroutine
-type incrementalWorker struct {
+// worker is the state of a single search goroutine
+type worker struct {
 	c       *Cruncher
 	walker  *keyWalker
 	words   []wordMatcher
@@ -177,8 +175,8 @@ type incrementalWorker struct {
 	cb      func(match Pair)
 }
 
-func (c *Cruncher) newIncrementalWorker(cb func(match Pair)) *incrementalWorker {
-	w := &incrementalWorker{c: c, walker: newKeyWalker(), cb: cb}
+func (c *Cruncher) newWorker(cb func(match Pair)) *worker {
+	w := &worker{c: c, walker: newKeyWalker(), cb: cb}
 	for word, counter := range c.WordMap {
 		w.words = append(w.words, newWordMatcher(word, counter, c.CaseSensitive))
 	}
@@ -189,7 +187,7 @@ func (c *Cruncher) newIncrementalWorker(cb func(match Pair)) *incrementalWorker 
 }
 
 // matchKey returns the base64 public key in the form which searches are compared to
-func (w *incrementalWorker) matchKey(pub Key) string {
+func (w *worker) matchKey(pub Key) string {
 	s := pub.String()
 	if !w.c.CaseSensitive {
 		s = strings.ToLower(s)
@@ -198,7 +196,7 @@ func (w *incrementalWorker) matchKey(pub Key) string {
 }
 
 // crunch tests a batch of keys, returning true once all searches are complete
-func (w *incrementalWorker) crunch() bool {
+func (w *worker) crunch() bool {
 	// drop completed searches
 	words := w.words[:0]
 	for _, m := range w.words {
@@ -226,17 +224,15 @@ func (w *incrementalWorker) crunch() bool {
 		if w.isCandidate(&w.walker.public[i]) && w.report(i) {
 			// never return two keys from the same starting point, see keyWalker
 			w.walker.reset()
-			w.c.tested.Add(int64(i + 1))
 			return false
 		}
 	}
 
-	w.c.tested.Add(walkerBatchSize)
 	return false
 }
 
 // isCandidate returns whether a public key appears to match any search
-func (w *incrementalWorker) isCandidate(pub *Key) bool {
+func (w *worker) isCandidate(pub *Key) bool {
 	prefix := binary.BigEndian.Uint64(pub[:8])
 	for i := range w.words {
 		if w.words[i].mayMatch(prefix) {
@@ -257,7 +253,7 @@ func (w *incrementalWorker) isCandidate(pub *Key) bool {
 
 // report runs the callback for each search matched by key i of the current batch,
 // returning whether there were any.
-func (w *incrementalWorker) report(i int) bool {
+func (w *worker) report(i int) bool {
 	priv, pub := w.walker.private(i), w.walker.public[i]
 	verifyPair(priv, pub)
 
@@ -283,70 +279,7 @@ func (w *incrementalWorker) report(i int) bool {
 // verifyPair recalculates the public key using the standard library, and panics if it
 // differs, so that an arithmetic error can never result in an unusable key.
 func verifyPair(priv PrivateKey, pub Key) {
-	k, err := ecdh.X25519().NewPrivateKey(priv[:])
-	if err != nil {
-		panic("invalid private key: " + err.Error())
+	if priv.Public() != pub {
+		panic("public key does not match its private key")
 	}
-	if !bytes.Equal(k.PublicKey().Bytes(), pub[:]) {
-		panic("incremental public key does not match its private key")
-	}
-}
-
-// findIncremental is the incremental equivalent of Find
-func (c *Cruncher) findIncremental(cb func(match Pair)) {
-	var mu sync.Mutex
-	safeCb := func(match Pair) {
-		mu.Lock()
-		defer mu.Unlock()
-		cb(match)
-	}
-
-	if c.timeout > 0 {
-		t := time.AfterFunc(c.timeout, func() {
-			c.timedOut.Store(true)
-			c.Abort.Store(true)
-		})
-		defer t.Stop()
-	}
-
-	var wg sync.WaitGroup
-	for range c.Cores {
-		wg.Go(func() {
-			w := c.newIncrementalWorker(safeCb)
-			for !c.Abort.Load() {
-				if w.crunch() {
-					return
-				}
-			}
-		})
-	}
-	wg.Wait()
-}
-
-// calculateSpeedIncremental is the incremental equivalent of CalculateSpeed. It measures
-// key generation only, which excludes the cost of regular expressions.
-func (c *Cruncher) calculateSpeedIncremental() (int64, time.Duration) {
-	var total atomic.Int64
-	var wg sync.WaitGroup
-	start := time.Now()
-
-	for range c.Cores {
-		wg.Go(func() {
-			w := newKeyWalker()
-			for time.Since(start) < 2*time.Second {
-				w.fill()
-				total.Add(walkerBatchSize)
-			}
-		})
-	}
-	wg.Wait()
-
-	elapsed := time.Since(start)
-	n := total.Load()
-	return int64(float64(n) / elapsed.Seconds()), elapsed / time.Duration(n)
-}
-
-// Tested returns the number of keys tested by an incremental search
-func (c *Cruncher) Tested() int64 {
-	return c.tested.Load()
 }

@@ -30,7 +30,7 @@ func InvalidSearchMsg(s string) string {
 // HumanizeDuration returns a human-readable output of time.Duration
 func HumanizeDuration(duration time.Duration) string {
 	// more than duration can handle
-	if duration.Hours() < 0.0 {
+	if duration < 0 || duration == math.MaxInt64 {
 		return "hundreds of years"
 	}
 	if duration.Hours() > 8760.0 {
