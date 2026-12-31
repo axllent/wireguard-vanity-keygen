@@ -41,8 +41,8 @@ Options:
 $ wireguard-vanity-keygen -l 3 test pc1/ "^pc7[+/]"
 Calculating speed: 49,950 calculations per second using 4 CPU cores
 Case-insensitive search, exiting after 4 results
-Probability for "test": 1 in 2,085,136 (approx 41 seconds per match)
-Probability for "pc1/": 1 in 5,914,624 (approx 1 minute per match)
+Probability for "test": 1 in 1,048,576 (approx 20 seconds per match)
+Probability for "pc1/": 1 in 4,194,304 (approx 1 minute per match)
 Cannot calculate probability for the regular expression "^pc7[/+]"
 
 Press Ctrl-c to cancel
@@ -72,12 +72,12 @@ estimated timings to find a matching key on a system that reported
 | Length  | Case-insensitive | Case-sensitive |
 | :------ | :--------------- | :------------- |
 | 3 chars | 0 seconds        | 1 second       |
-| 4 chars | 9 seconds        | 1 minute       |
-| 5 chars | 5 minutes        | 1.25 hours     |
-| 6 chars | 4 hours          | 3.5 days       |
-| 7 chars | 6 days           | 7 months       |
-| 8 chars | 7 months         | 38 years       |
-| 9 chars | 22 years         | 175 years      |
+| 4 chars | 4 seconds        | 1 minute       |
+| 5 chars | 2 minutes        | 1.25 hours     |
+| 6 chars | 1.25 hours       | 3.5 days       |
+| 7 chars | 1.75 days        | 7 months       |
+| 8 chars | 8 weeks          | 38 years       |
+| 9 chars | 5 years          | 175 years      |
 
 Note that the above timings are for finding a matching key for a single search term.
 Passing multiple search terms will not substantially increase the time to find any single term, but the time to find

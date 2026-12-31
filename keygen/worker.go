@@ -176,8 +176,9 @@ func (c *Cruncher) CalculateSpeed() (int64, time.Duration) {
 // chance of being found than [0-9], / or +, or case-sensitive matches.
 func CalculateProbability(s string, caseSensitive bool) int64 {
 	var nonAlphaProbability, alphaProbability int64
-	alphaProbability = 26 + 10 + 2
 	nonAlphaProbability = 26 + 26 + 10 + 2
+	// both the upper and lowercase letter match, so 2 in 64
+	alphaProbability = nonAlphaProbability / 2
 	if caseSensitive {
 		alphaProbability = nonAlphaProbability
 	}
@@ -198,8 +199,11 @@ func CalculateProbability(s string, caseSensitive bool) int64 {
 
 // CollectToSlice will run till all the matching keys were calculated. This can take some time
 func (c *Cruncher) CollectToSlice() []Pair {
+	var mu sync.Mutex // Find runs the callback from multiple goroutines
 	var matches []Pair
 	c.Find(func(match Pair) {
+		mu.Lock()
+		defer mu.Unlock()
 		matches = append(matches, match)
 	})
 	return matches

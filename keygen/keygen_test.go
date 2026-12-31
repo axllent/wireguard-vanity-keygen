@@ -342,3 +342,34 @@ func TestCalculateProbability(t *testing.T) {
 		t.Errorf("two-char probability (%d) should exceed one-char (%d)", p2, p1)
 	}
 }
+
+func TestCalculateProbabilityValues(t *testing.T) {
+	tests := []struct {
+		search        string
+		caseSensitive bool
+		want          int64
+	}{
+		{"a", false, 32}, // matches 2 of the 64 characters
+		{"a", true, 64},
+		{"1", false, 64},
+		{"+", false, 64},
+		{"test", false, 32 * 32 * 32 * 32},
+		{"test", true, 64 * 64 * 64 * 64},
+		{"pc1/", false, 32 * 32 * 64 * 64},
+	}
+	for _, tt := range tests {
+		if got := CalculateProbability(tt.search, tt.caseSensitive); got != tt.want {
+			t.Errorf("CalculateProbability(%q, %v) = %d, want %d", tt.search, tt.caseSensitive, got, tt.want)
+		}
+	}
+}
+
+// Run with -race to detect unsynchronised access to the results
+func TestCollectToSliceConcurrent(t *testing.T) {
+	const limit = 500
+	c := New(Options{Cores: 4}, 0)
+	c.WordMap["a"] = &AtomicCounter{Value: limit}
+	if got := len(c.CollectToSlice()); got != limit {
+		t.Errorf("got %d results, want %d", got, limit)
+	}
+}
