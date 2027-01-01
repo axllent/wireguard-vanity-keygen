@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.1.0]
+
+- Generate keys in batches instead of one at a time, which is around 500x faster (from ~33,000 to ~16,500,000 keys per second using 3 threads on an Intel i7-7600U)
+- Start from a new random private key after every match, so that results are unrelated to each other
+- Verify every result using Go's standard library before it is returned
+- Optimise regular expression searches, especially those starting with `^` and a fixed set of characters
+- Include the time taken to check the search terms in the calculated speed, for more accurate estimates
+- Fix probability and time estimates for letters in case-insensitive searches (#1)
+- Fix race condition which could lose results when using `--summary` or `--json` (#1)
+- Fix incorrect estimates for very long search terms
+- Reject negative `--threads` and `--timeout` values
+- Fix uppercase words never matching in case-insensitive searches when used as a Go library
+- Replace `github.com/oasisprotocol/curve25519-voi` with `filippo.io/edwards25519`
+- Run tests on Linux (64-bit and 32-bit), Windows and macOS
+
+## [1.0.1]
+
+- Add `--json` / `-j` flag to write results to a JSON file (#45)
+- Update Go dependencies
+
 ## [1.0.0]
 
 - Optimize key generation by reusing buffers to reduce heap allocations

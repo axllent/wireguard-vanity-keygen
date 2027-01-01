@@ -2,6 +2,7 @@ package keygen
 
 import (
 	"encoding/base64"
+	"math"
 	"regexp"
 	"strings"
 	"testing"
@@ -96,13 +97,13 @@ func TestCrunchWordMatch(t *testing.T) {
 	c := New(opts, 0)
 
 	var matched []Pair
-	buf := make([]byte, base64.StdEncoding.EncodedLen(KeySize))
 
 	// Run crunch until we get one match for a short common prefix.
 	// Base64 chars are a-z, A-Z, 0-9, +, / — single char prefix has 1/64 chance.
 	c.WordMap["a"] = &AtomicCounter{Value: 1}
+	w := c.newWorker(func(p Pair) { matched = append(matched, p) })
 	for len(matched) == 0 {
-		c.crunch(func(p Pair) { matched = append(matched, p) }, buf)
+		w.crunch()
 	}
 
 	if len(matched) != 1 {
@@ -118,11 +119,11 @@ func TestCrunchCaseSensitive(t *testing.T) {
 	c := New(opts, 0)
 
 	var matched []Pair
-	buf := make([]byte, base64.StdEncoding.EncodedLen(KeySize))
 
 	c.WordMap["A"] = &AtomicCounter{Value: 1}
+	w := c.newWorker(func(p Pair) { matched = append(matched, p) })
 	for len(matched) == 0 {
-		c.crunch(func(p Pair) { matched = append(matched, p) }, buf)
+		w.crunch()
 	}
 
 	if !strings.HasPrefix(matched[0].Public, "A") {
@@ -135,12 +136,12 @@ func TestCrunchRegexpMatch(t *testing.T) {
 	c := New(opts, 0)
 
 	var matched []Pair
-	buf := make([]byte, base64.StdEncoding.EncodedLen(KeySize))
 
 	re := regexp.MustCompile(`(?i)^[ab]`)
 	c.RegexpMap[re] = &AtomicCounter{Value: 1}
+	w := c.newWorker(func(p Pair) { matched = append(matched, p) })
 	for len(matched) == 0 {
-		c.crunch(func(p Pair) { matched = append(matched, p) }, buf)
+		w.crunch()
 	}
 
 	pub := strings.ToLower(matched[0].Public)
@@ -153,13 +154,12 @@ func TestCrunchCounterExhausted(t *testing.T) {
 	opts := Options{Cores: 1, CaseSensitive: false}
 	c := New(opts, 0)
 
-	buf := make([]byte, base64.StdEncoding.EncodedLen(KeySize))
 	c.WordMap["a"] = &AtomicCounter{Value: 0} // already exhausted
 
 	var called int
-	// Run a few iterations; counter is 0 so completed=true on first call
-	for i := 0; i < 5; i++ {
-		c.crunch(func(Pair) { called++ }, buf)
+	w := c.newWorker(func(Pair) { called++ })
+	if !w.crunch() {
+		t.Error("expected the search to be complete")
 	}
 	if called != 0 {
 		t.Errorf("expected no matches when counter exhausted, got %d", called)
@@ -318,6 +318,7 @@ func TestHumanizeDuration(t *testing.T) {
 		{2 * time.Minute, "2 minutes"},
 		{2 * time.Hour, "2 hours, 0 minutes"},
 		{48 * time.Hour, "2 days, 0 hours"},
+		{math.MaxInt64, "hundreds of years"},
 	}
 	for _, tt := range tests {
 		got := HumanizeDuration(tt.d)
@@ -340,5 +341,66 @@ func TestCalculateProbability(t *testing.T) {
 	p2 := CalculateProbability("ab", false)
 	if p2 <= p1 {
 		t.Errorf("two-char probability (%d) should exceed one-char (%d)", p2, p1)
+	}
+}
+
+func TestCalculateProbabilityValues(t *testing.T) {
+	tests := []struct {
+		search        string
+		caseSensitive bool
+		want          int64
+	}{
+		{"a", false, 32}, // matches 2 of the 64 characters
+		{"a", true, 64},
+		{"1", false, 64},
+		{"+", false, 64},
+		{"test", false, 32 * 32 * 32 * 32},
+		{"test", true, 64 * 64 * 64 * 64},
+		{"pc1/", false, 32 * 32 * 64 * 64},
+		{strings.Repeat("a", 12), false, 1 << 60},
+		{strings.Repeat("a", 13), false, math.MaxInt64}, // would overflow
+	}
+	for _, tt := range tests {
+		if got := CalculateProbability(tt.search, tt.caseSensitive); got != tt.want {
+			t.Errorf("CalculateProbability(%q, %v) = %d, want %d", tt.search, tt.caseSensitive, got, tt.want)
+		}
+	}
+}
+
+// Run with -race to detect unsynchronised access to the results
+func TestCollectToSliceConcurrent(t *testing.T) {
+	const limit = 500
+	c := New(Options{Cores: 4}, 0)
+	c.WordMap["a"] = &AtomicCounter{Value: limit}
+	if got := len(c.CollectToSlice()); got != limit {
+		t.Errorf("got %d results, want %d", got, limit)
+	}
+}
+
+func TestEstimateDuration(t *testing.T) {
+	tests := []struct {
+		n, perSecond int64
+		want         time.Duration
+	}{
+		{1000, 100, 10 * time.Second},
+		{8_000_000_000, 4_000_000_000, 2 * time.Second}, // less than 1ns per key
+		{1 << 60, 100, math.MaxInt64},                   // would overflow
+	}
+	for _, tt := range tests {
+		if got := EstimateDuration(tt.n, tt.perSecond); got != tt.want {
+			t.Errorf("EstimateDuration(%d, %d) = %v, want %v", tt.n, tt.perSecond, got, tt.want)
+		}
+	}
+}
+
+func TestCalculateSpeed(t *testing.T) {
+	c := New(Options{Cores: 2}, 0)
+	c.WordMap["a"] = &AtomicCounter{Value: 1}
+	perSecond, each := c.CalculateSpeed()
+	if perSecond <= 0 || each <= 0 {
+		t.Errorf("unexpected speed: %d per second, %v each", perSecond, each)
+	}
+	if got := c.WordMap["a"].Get(); got != 1 {
+		t.Errorf("measuring the speed changed the remaining results to %d", got)
 	}
 }
