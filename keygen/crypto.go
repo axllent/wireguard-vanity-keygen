@@ -2,11 +2,9 @@
 package keygen
 
 import (
+	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
-
-	curve25519voi "github.com/oasisprotocol/curve25519-voi/curve"
-	scalar "github.com/oasisprotocol/curve25519-voi/curve/scalar"
 )
 
 // KeySize defines the size of the key
@@ -33,19 +31,14 @@ func newPrivateKey() (PrivateKey, error) {
 	return PrivateKey(priv), nil
 }
 
-// Public computes the public key matching this curve25519 secret key using curve25519-voi.
+// Public computes the public key matching this curve25519 secret key.
+// Searches use the much faster keyWalker, and this to verify the result.
 func (k *PrivateKey) Public() Key {
-	var pub curve25519voi.MontgomeryPoint
-	base := *curve25519voi.X25519_BASEPOINT
-	s, err := scalar.NewFromBytesModOrder(k[:])
+	priv, err := ecdh.X25519().NewPrivateKey(k[:])
 	if err != nil {
-		panic("invalid private key for scalar.NewFromBytesModOrder: " + err.Error())
+		panic("invalid private key: " + err.Error())
 	}
-	if s == nil {
-		panic("invalid private key for scalar.NewFromBytesModOrder: nil scalar")
-	}
-	pub.Mul(&base, s)
-	return Key(pub)
+	return Key(priv.PublicKey().Bytes())
 }
 
 // String returns a private key as a string

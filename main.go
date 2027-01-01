@@ -96,7 +96,7 @@ func main() {
 		flag.Usage()
 	}
 
-	if options.Threads == 0 || options.Threads > options.Cores {
+	if options.Threads < 1 || options.Threads > options.Cores {
 		fmt.Printf("invalid number of cores: %d\n", options.Threads)
 		flag.Usage()
 	} else {
@@ -111,18 +111,6 @@ func main() {
 
 	c := keygen.New(options, timeout)
 
-	fmt.Printf("Calculating speed: ")
-
-	perSecond, speed := c.CalculateSpeed()
-	fmt.Printf("%s calculations per second using %d CPU %s\n", keygen.NumberFormat(perSecond), options.Cores, keygen.Plural("core", int64(options.Cores)))
-
-	cs := "insensitive"
-	if options.CaseSensitive {
-		cs = "sensitive"
-	}
-	fmt.Printf("Case-%s search, exiting after %d %s\n",
-		cs, options.LimitResults, keygen.Plural("result", int64(options.LimitResults)))
-
 	for _, word := range args {
 		word = strings.Trim(word, " ")
 		sword := word
@@ -135,12 +123,6 @@ func main() {
 				sword = strings.ToLower(sword)
 			}
 			c.WordMap[sword] = &keygen.AtomicCounter{Value: int64(options.LimitResults)}
-			probability := keygen.CalculateProbability(sword, options.CaseSensitive)
-			estimate64 := int64(speed) * probability
-			estimate := time.Duration(estimate64)
-
-			fmt.Printf("Probability for \"%s\": 1 in %s (approx %s per match)\n",
-				word, keygen.NumberFormat(probability), keygen.HumanizeDuration(estimate))
 			continue
 		}
 
@@ -149,8 +131,6 @@ func main() {
 			fmt.Fprintln(os.Stderr, errMsg)
 			os.Exit(2)
 		}
-
-		fmt.Printf("Probability for \"%s\" cannot be calculated as it is a regular expression\n", sword)
 
 		// strip off leading .* as it's implied:
 		re := regexp.MustCompile(`^\.\*`)
@@ -171,6 +151,31 @@ func main() {
 			os.Exit(2)
 		}
 		c.RegexpMap[re] = &keygen.AtomicCounter{Value: int64(options.LimitResults)}
+	}
+
+	fmt.Printf("Calculating speed: ")
+
+	// this depends on the searches, as regular expressions are much slower
+	perSecond, _ := c.CalculateSpeed()
+	fmt.Printf("%s calculations per second using %d CPU %s\n", keygen.NumberFormat(perSecond), options.Cores, keygen.Plural("core", int64(options.Cores)))
+
+	cs := "insensitive"
+	if options.CaseSensitive {
+		cs = "sensitive"
+	}
+	fmt.Printf("Case-%s search, exiting after %d %s\n",
+		cs, options.LimitResults, keygen.Plural("result", int64(options.LimitResults)))
+
+	for _, word := range args {
+		word = strings.Trim(word, " ")
+		if keygen.IsRegex(word) {
+			fmt.Printf("Probability for \"%s\" cannot be calculated as it is a regular expression\n", word)
+			continue
+		}
+		probability := keygen.CalculateProbability(word, options.CaseSensitive)
+		fmt.Printf("Probability for \"%s\": 1 in %s (approx %s per match)\n",
+			word, keygen.NumberFormat(probability),
+			keygen.HumanizeDuration(keygen.EstimateDuration(probability, perSecond)))
 	}
 
 	if timeout > time.Duration(0) {
@@ -225,6 +230,9 @@ func parseTimeout(t string) (time.Duration, error) {
 	duration, err := time.ParseDuration(t)
 	if err != nil {
 		return time.Duration(0), err
+	}
+	if duration < 0 {
+		return time.Duration(0), fmt.Errorf("%q is negative", t)
 	}
 
 	return duration, nil
