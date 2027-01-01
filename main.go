@@ -231,6 +231,9 @@ func parseTimeout(t string) (time.Duration, error) {
 	if err != nil {
 		return time.Duration(0), err
 	}
+	if duration < 0 {
+		return time.Duration(0), fmt.Errorf("%q is negative", t)
+	}
 
 	return duration, nil
 }

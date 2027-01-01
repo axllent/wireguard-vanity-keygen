@@ -147,7 +147,9 @@ func (w *keyWalker) seek(k PrivateKey) {
 // The divisor is the same for both, and Montgomery's trick replaces all of the
 // divisions with a single inversion, plus three multiplications per divisor.
 //
-// A divisor is only zero if C is ±P, which has a negligible chance for random keys.
+// A divisor is only zero if C is ±P. That requires the sum or difference of their
+// private keys, which are multiples of 8, to be a multiple of 8 times the order of B.
+// That is more than 2^255 + 2^127, so it is not possible for valid private keys.
 func (w *keyWalker) fill() {
 	w.batchStart = w.next
 	w.next = w.batchStart.add(walkerBatchSize * walkerStep)
@@ -236,6 +238,7 @@ type wordMatcher struct {
 func newWordMatcher(word string, counter *AtomicCounter, caseSensitive bool) wordMatcher {
 	alphabet := base64Alphabet
 	if !caseSensitive {
+		word = strings.ToLower(word)
 		alphabet = strings.ToLower(alphabet)
 	}
 

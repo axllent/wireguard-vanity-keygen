@@ -149,7 +149,7 @@ func (c *Cruncher) Find(cb func(match Pair)) {
 		cb(match)
 	}
 
-	if c.timeout > 0 {
+	if c.timeout != 0 {
 		t := time.AfterFunc(c.timeout, func() {
 			c.timedOut.Store(true)
 			c.Abort.Store(true)

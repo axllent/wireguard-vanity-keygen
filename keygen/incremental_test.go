@@ -1,6 +1,7 @@
 package keygen
 
 import (
+	"bytes"
 	"encoding/base64"
 	"math/big"
 	"regexp"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"filippo.io/edwards25519"
 )
 
 func TestKeyWalker(t *testing.T) {
@@ -35,6 +38,37 @@ func TestKeyWalker(t *testing.T) {
 	w.reset()
 	if w.next == previous {
 		t.Fatal("reset did not change the starting point")
+	}
+}
+
+// Each batch is calculated from the previous one, so errors would carry forward
+func TestKeyWalkerLongRun(t *testing.T) {
+	w := newKeyWalker()
+	for range 2000 {
+		w.fill()
+	}
+	for i := range w.public {
+		verifyPair(w.private(i), w.public[i])
+	}
+}
+
+// Compare to scalar multiplication using the library
+func TestWalkerOffsets(t *testing.T) {
+	offsets := walkerOffsets()
+	for i := range offsets {
+		n := uint64(i+1) * walkerStep
+		if i == walkerPairs {
+			n = walkerBatchSize * walkerStep // the distance to the next centre
+		}
+		k := PrivateKey{}.add(n)
+		s, err := edwards25519.NewScalar().SetCanonicalBytes(k[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := new(edwards25519.Point).ScalarBaseMult(s).BytesMontgomery()
+		if !bytes.Equal(offsets[i].u.Bytes(), want) {
+			t.Fatalf("offset %d is not %d * B", i, n)
+		}
 	}
 }
 
@@ -205,6 +239,57 @@ func TestFindMultiple(t *testing.T) {
 		if ab != limit || x != limit || z != limit {
 			t.Errorf("got %d, %d and %d results, want %d of each", ab, x, z, limit)
 		}
+	}
+}
+
+// Words are only partially compared by the filter if longer than maxFilterChars
+func TestReportLongWords(t *testing.T) {
+	w := newKeyWalker()
+	w.fill()
+	key := w.public[5].String()
+	other := "A"
+	if key[14] == 'A' {
+		other = "B"
+	}
+
+	for word, want := range map[string]int{key[:15]: 1, key: 1, key[:14] + other: 0} {
+		c := New(Options{CaseSensitive: true}, 0)
+		c.WordMap[word] = &AtomicCounter{Value: 2}
+		got := 0
+		worker := c.newWorker(func(Pair) { got++ })
+		worker.walker = w
+		if !worker.isCandidate(&w.public[5]) {
+			t.Errorf("%q should be a candidate for %q", key, word)
+		}
+		if reported := worker.report(5); reported != (want > 0) || got != want {
+			t.Errorf("searching %q for %q found %d results, want %d", key, word, got, want)
+		}
+	}
+}
+
+// A key matching several searches is reported for each, but never with another key
+// from the same starting point.
+func TestOverlappingSearches(t *testing.T) {
+	c := New(Options{}, 0)
+	c.WordMap["a"] = &AtomicCounter{Value: 1}
+	c.WordMap["A"] = &AtomicCounter{Value: 1} // the same, as searches are case-insensitive
+	c.RegexpMap[regexp.MustCompile("^a")] = &AtomicCounter{Value: 1}
+
+	var results []Pair
+	w := c.newWorker(func(p Pair) { results = append(results, p) })
+	for !w.crunch() {
+	}
+	if len(results) != 3 || results[0] != results[1] || results[0] != results[2] {
+		t.Errorf("expected the same key for all 3 searches, got %d results", len(results))
+	}
+}
+
+func TestNegativeTimeout(t *testing.T) {
+	c := New(Options{Cores: 1}, -time.Second)
+	c.WordMap["aaaaaaaaaaaaaaaaaaaa"] = &AtomicCounter{Value: 1}
+	c.Find(func(Pair) {})
+	if !c.timedOut.Load() {
+		t.Error("search did not time out")
 	}
 }
 
