@@ -5,14 +5,18 @@ import (
 	"math/bits"
 	"regexp"
 	"strings"
+	"sync"
 
 	"filippo.io/edwards25519"
 	"filippo.io/edwards25519/field"
 )
 
 const (
+	// walkerPairs is the number of keys on each side of the centre of a batch
+	walkerPairs = 512
+
 	// walkerBatchSize is the number of consecutive keys which share a single field inversion.
-	walkerBatchSize = 1024
+	walkerBatchSize = 2*walkerPairs + 1
 
 	// walkerStep is the difference between consecutive private keys. Clamped private
 	// keys are always a multiple of 8, so this is the smallest valid step.
@@ -24,30 +28,91 @@ const (
 	base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 )
 
-// walkerStepPoint is walkerStep * B, the difference between consecutive public keys
-var walkerStepPoint = func() *edwards25519.Point {
-	p := edwards25519.NewGeneratorPoint()
-	return p.MultByCofactor(p) // the cofactor is 8
+// montgomeryA is the curve constant in v^2 = u^3 + A*u^2 + u
+var montgomeryA = smallElement(486662)
+
+// sqrtMinusAPlus2 is used to convert Edwards points to Montgomery points
+var sqrtMinusAPlus2 = func() *field.Element {
+	e := smallElement(486664)
+	root, ok := new(field.Element).SqrtRatio(e.Negate(e), new(field.Element).One())
+	if ok != 1 {
+		panic("-(A+2) must be a square")
+	}
+	return root
 }()
 
-// keyWalker generates consecutive key pairs from a random starting point, using one
-// point addition per key rather than a full scalar multiplication.
+func smallElement(n uint64) *field.Element {
+	var b [32]byte
+	binary.LittleEndian.PutUint64(b[:], n)
+	e, err := new(field.Element).SetBytes(b[:])
+	if err != nil {
+		panic(err)
+	}
+	return e
+}
+
+// montgomeryPoint is a point in affine Montgomery coordinates.
+// The encoded u-coordinate is the X25519 public key.
+type montgomeryPoint struct {
+	u, v field.Element
+}
+
+// set converts p, which can not be the identity:
+//
+//	u = (Z+Y) / (Z-Y)
+//	v = sqrt(-(A+2)) * u * Z/X
+func (m *montgomeryPoint) set(p *edwards25519.Point) {
+	x, y, z, _ := p.ExtendedCoordinates()
+	var sum, inv field.Element
+	sum.Add(z, y)
+	inv.Subtract(z, y)
+	inv.Multiply(&inv, x)
+	inv.Invert(&inv) // 1 / (X * (Z-Y))
+	inv.Multiply(&inv, &sum)
+	m.u.Multiply(&inv, x)
+	m.v.Multiply(&inv, z)
+	m.v.Multiply(&m.v, sqrtMinusAPlus2)
+}
+
+// walkerOffsets returns the public keys of the differences from the centre of a batch.
+// offsets[i] is (i+1) * walkerStep * B, and the last is the distance to the next centre.
+var walkerOffsets = sync.OnceValue(func() *[walkerPairs + 1]montgomeryPoint {
+	var offsets [walkerPairs + 1]montgomeryPoint
+	step := edwards25519.NewGeneratorPoint()
+	step.MultByCofactor(step) // the cofactor is 8, the same as walkerStep
+
+	p := new(edwards25519.Point).Set(step)
+	for i := range walkerPairs {
+		offsets[i].set(p)
+		p.Add(p, step)
+	}
+	// p is now (walkerPairs+1) * step
+	for range walkerBatchSize - walkerPairs - 1 {
+		p.Add(p, step)
+	}
+	offsets[walkerPairs].set(p)
+	return &offsets
+})
+
+// keyWalker generates consecutive key pairs from a random starting point, without a
+// scalar multiplication per key.
 //
 // Keys from the same starting point are related: knowing one private key makes it easy
 // to find the others. reset must be called after every key that is given to the user.
 type keyWalker struct {
-	batchStart PrivateKey         // private key of public[0]
-	next       PrivateKey         // private key of point
-	point      edwards25519.Point // public key of next
+	batchStart PrivateKey      // private key of public[0]
+	next       PrivateKey      // batchStart of the next batch
+	centre     montgomeryPoint // public key of the centre of the next batch
+	offsets    *[walkerPairs + 1]montgomeryPoint
 
 	public [walkerBatchSize]Key
 
-	num, den, products [walkerBatchSize]field.Element
+	diffs, products [walkerPairs + 1]field.Element
 }
 
 // newKeyWalker returns a keyWalker with a random starting point
 func newKeyWalker() *keyWalker {
-	w := &keyWalker{}
+	w := &keyWalker{offsets: walkerOffsets()}
 	w.reset()
 	return w
 }
@@ -63,43 +128,81 @@ func (w *keyWalker) reset() {
 
 // seek moves the walker to the given (clamped) private key
 func (w *keyWalker) seek(k PrivateKey) {
-	s, err := edwards25519.NewScalar().SetBytesWithClamping(k[:])
+	centre := k.add(walkerPairs * walkerStep)
+	s, err := edwards25519.NewScalar().SetBytesWithClamping(centre[:])
 	if err != nil {
 		panic("invalid private key: " + err.Error())
 	}
 	w.next = k
-	w.point.ScalarBaseMult(s)
+	w.centre.set(new(edwards25519.Point).ScalarBaseMult(s))
 }
 
 // fill calculates the next batch of public keys.
 //
-// The X25519 public key is the Montgomery u-coordinate, (Z+Y)/(Z-Y) in Edwards
-// coordinates. Montgomery's trick replaces a division per key with a single inversion
-// for the whole batch, plus three multiplications per key.
+// The batch is made of the centre C, and C+P and C-P for each offset P:
+//
+//	slope = (±Pv - Cv) / (Pu - Cu)
+//	u     = slope^2 - A - Cu - Pu
+//
+// The divisor is the same for both, and Montgomery's trick replaces all of the
+// divisions with a single inversion, plus three multiplications per divisor.
+//
+// A divisor is only zero if C is ±P, which has a negligible chance for random keys.
 func (w *keyWalker) fill() {
 	w.batchStart = w.next
-
-	acc := new(field.Element).One()
-	for i := range walkerBatchSize {
-		_, y, z, _ := w.point.ExtendedCoordinates()
-		w.num[i].Add(z, y)
-		w.den[i].Subtract(z, y)
-		w.products[i].Set(acc)
-		acc.Multiply(acc, &w.den[i])
-		w.point.Add(&w.point, walkerStepPoint)
-	}
-
-	acc.Invert(acc)
-
-	var u field.Element
-	for i := walkerBatchSize - 1; i >= 0; i-- {
-		u.Multiply(acc, &w.products[i])
-		acc.Multiply(acc, &w.den[i])
-		u.Multiply(&u, &w.num[i])
-		copy(w.public[i][:], u.Bytes())
-	}
-
 	w.next = w.batchStart.add(walkerBatchSize * walkerStep)
+
+	c := w.centre
+	inv := new(field.Element).One()
+	for i := range w.offsets {
+		w.diffs[i].Subtract(&w.offsets[i].u, &c.u)
+		w.products[i].Set(inv)
+		inv.Multiply(inv, &w.diffs[i])
+	}
+	inv.Invert(inv)
+
+	var divisor, slope, u, sumA, sumAP, minusV field.Element
+	sumA.Add(&c.u, montgomeryA)
+	minusV.Negate(&c.v)
+
+	// invert sets divisor to 1 / diffs[i], and must be called from the last to the first
+	invert := func(i int) {
+		divisor.Multiply(inv, &w.products[i])
+		inv.Multiply(inv, &w.diffs[i])
+	}
+
+	// the centre of the next batch also needs the v-coordinate
+	p := &w.offsets[walkerPairs]
+	invert(walkerPairs)
+	slope.Add(&p.v, &minusV)
+	slope.Multiply(&slope, &divisor)
+	w.centre.u.Square(&slope)
+	w.centre.u.Subtract(&w.centre.u, &sumA)
+	w.centre.u.Subtract(&w.centre.u, &p.u)
+	w.centre.v.Subtract(&c.u, &w.centre.u)
+	w.centre.v.Multiply(&w.centre.v, &slope)
+	w.centre.v.Subtract(&w.centre.v, &c.v)
+
+	copy(w.public[walkerPairs][:], c.u.Bytes())
+	for i := walkerPairs - 1; i >= 0; i-- {
+		p := &w.offsets[i]
+		invert(i)
+		sumAP.Add(&sumA, &p.u)
+
+		// C+P
+		slope.Add(&minusV, &p.v)
+		slope.Multiply(&slope, &divisor)
+		u.Square(&slope)
+		u.Subtract(&u, &sumAP)
+		copy(w.public[walkerPairs+1+i][:], u.Bytes())
+
+		// C-P
+		slope.Subtract(&minusV, &p.v)
+		slope.Multiply(&slope, &divisor)
+		u.Square(&slope)
+		u.Subtract(&u, &sumAP)
+		copy(w.public[walkerPairs-1-i][:], u.Bytes())
+	}
 }
 
 // private returns the private key for public[i]
