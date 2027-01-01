@@ -56,7 +56,7 @@ func main() {
 	flag.BoolVarP(&summary, "summary", "s", false, "print results when all are found (default false)")
 	flag.BoolVarP(&options.CaseSensitive, "case-sensitive", "c", false, "case sensitive match (default false)")
 	flag.IntVarP(&options.Threads, "threads", "t", options.Cores, "threads")
-	flag.IntVarP(&options.LimitResults, "limit", "l", 1, "limit results to n (exists after)")
+	flag.IntVarP(&options.LimitResults, "limit", "l", 1, "limit results to n (exits after)")
 	flag.StringVarP(&options.Timeout, "timeout", "T", "", "quit after n minutes (allowed suffixes: s/m/h) (default \"\")")
 	flag.StringVarP(&jsonFile, "json", "j", "", "write results to JSON file")
 	flag.BoolVarP(&showVersion, "version", "v", false, "show app version")
