@@ -1,9 +1,9 @@
 package keygen
 
 import (
+	"encoding/base64"
 	"encoding/binary"
 	"math/bits"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -21,6 +21,9 @@ const (
 	// walkerStep is the difference between consecutive private keys. Clamped private
 	// keys are always a multiple of 8, so this is the smallest valid step.
 	walkerStep = 8
+
+	// maxKeyChars is the length of a base64-encoded key
+	maxKeyChars = (KeySize + 2) / 3 * 4
 
 	// maxFilterChars is the number of leading base64 characters held in 64 bits
 	maxFilterChars = 10
@@ -226,13 +229,41 @@ func (k PrivateKey) add(n uint64) PrivateKey {
 	return k
 }
 
-// wordMatcher tests the leading bits of a public key against a word, which avoids
-// having to base64-encode every key.
+// prefixFilter tests the leading bits of a public key, which avoids having to
+// base64-encode every key. It has a bitmask of the allowed base64 values for each
+// leading character, up to maxFilterChars.
+type prefixFilter []uint64
+
+const anyBase64Char = ^uint64(0)
+
+// base64Mask returns the mask of the values for which the alphabet character is allowed
+func base64Mask(alphabet string, allowed func(c rune) bool) uint64 {
+	var mask uint64
+	for v, c := range alphabet {
+		if allowed(c) {
+			mask |= 1 << v
+		}
+	}
+	return mask
+}
+
+// mayMatch returns whether a key starting with the given 64 bits (big-endian) is allowed
+func (f prefixFilter) mayMatch(prefix uint64) bool {
+	for _, mask := range f {
+		if mask>>(prefix>>58)&1 == 0 {
+			return false
+		}
+		prefix <<= 6
+	}
+	return true
+}
+
+// wordMatcher tests public keys against a word. The filter only covers the first
+// maxFilterChars characters.
 type wordMatcher struct {
 	word    string
 	counter *AtomicCounter
-	// allowed has a bitmask of the acceptable base64 values for each leading character
-	allowed []uint64
+	prefixFilter
 }
 
 func newWordMatcher(word string, counter *AtomicCounter, caseSensitive bool) wordMatcher {
@@ -244,32 +275,11 @@ func newWordMatcher(word string, counter *AtomicCounter, caseSensitive bool) wor
 
 	m := wordMatcher{word: word, counter: counter}
 	for i := 0; i < len(word) && i < maxFilterChars; i++ {
-		var mask uint64
-		for v := range len(alphabet) {
-			if alphabet[v] == word[i] {
-				mask |= 1 << v
-			}
-		}
-		m.allowed = append(m.allowed, mask)
+		m.prefixFilter = append(m.prefixFilter, base64Mask(alphabet, func(c rune) bool {
+			return c == rune(word[i])
+		}))
 	}
 	return m
-}
-
-// mayMatch returns whether a key starting with the given 64 bits (big-endian) matches
-// the first maxFilterChars characters of the word.
-func (m *wordMatcher) mayMatch(prefix uint64) bool {
-	for _, mask := range m.allowed {
-		if mask>>(prefix>>58)&1 == 0 {
-			return false
-		}
-		prefix <<= 6
-	}
-	return true
-}
-
-type regexMatcher struct {
-	regex   *regexp.Regexp
-	counter *AtomicCounter
 }
 
 // worker is the state of a single search goroutine
@@ -279,6 +289,7 @@ type worker struct {
 	words   []wordMatcher
 	regexes []regexMatcher
 	cb      func(match Pair)
+	buf     [maxKeyChars]byte // encoded key, reused to avoid allocations
 }
 
 func (c *Cruncher) newWorker(cb func(match Pair)) *worker {
@@ -287,7 +298,7 @@ func (c *Cruncher) newWorker(cb func(match Pair)) *worker {
 		w.words = append(w.words, newWordMatcher(word, counter, c.CaseSensitive))
 	}
 	for regex, counter := range c.RegexpMap {
-		w.regexes = append(w.regexes, regexMatcher{regex, counter})
+		w.regexes = append(w.regexes, newRegexMatcher(regex, counter, c.CaseSensitive))
 	}
 	return w
 }
@@ -346,15 +357,32 @@ func (w *worker) isCandidate(pub *Key) bool {
 		}
 	}
 
-	if len(w.regexes) > 0 {
-		matchKey := w.matchKey(*pub)
-		for _, m := range w.regexes {
-			if m.regex.MatchString(matchKey) {
-				return true
-			}
+	encoded := false
+	for i := range w.regexes {
+		if !w.regexes[i].mayMatch(prefix) {
+			continue
+		}
+		if !encoded {
+			w.encode(pub)
+			encoded = true
+		}
+		if w.regexes[i].fast.Match(w.buf[:]) {
+			return true
 		}
 	}
 	return false
+}
+
+// encode sets buf to the same value as matchKey
+func (w *worker) encode(pub *Key) {
+	base64.StdEncoding.Encode(w.buf[:], pub[:])
+	if !w.c.CaseSensitive {
+		for i, b := range w.buf {
+			if b >= 'A' && b <= 'Z' {
+				w.buf[i] = b + 'a' - 'A'
+			}
+		}
+	}
 }
 
 // report runs the callback for each search matched by key i of the current batch,

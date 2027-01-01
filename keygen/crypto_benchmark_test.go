@@ -38,3 +38,9 @@ func BenchmarkSearchRegex(b *testing.B) {
 		c.RegexpMap[regexp.MustCompile(`(?i)abcdefgh`)] = &AtomicCounter{Value: 1}
 	})
 }
+
+func BenchmarkSearchRegexPrefix(b *testing.B) {
+	benchmarkSearch(b, func(c *Cruncher) {
+		c.RegexpMap[regexp.MustCompile(`(?i)^[s5][o0][l1]ar[+/]`)] = &AtomicCounter{Value: 1 << 30}
+	})
+}
