@@ -190,20 +190,6 @@ func IsValidRegex(s string) string {
 
 // RemoveMetaCharacters removes regex meta characters (except +) from the string
 func removeMetaCharacters(s string) string {
-	// This logic isn't needed anymore, as we don't attempt to calculate the probability of regular expressions
-	// // remove (?i) from beginning of string
-	// re := regexp.MustCompile(`^\([^)]*\)`)
-	// s = re.ReplaceAllLiteralString(s, "")
-	// // replace [a-b]+ with x
-	// re = regexp.MustCompile(`\[[^]]*\]\+?`)
-	// s = re.ReplaceAllLiteralString(s, "x")
-	// // strip all {n}
-	// re = regexp.MustCompile(`\{[^}]+\}`)
-	// s = re.ReplaceAllLiteralString(s, "")
-	// // replace = with x
-	// re = regexp.MustCompile(`=`)
-	// s = re.ReplaceAllLiteralString(s, "x")
-
 	// strip out remaining regexp meta characters
 	for _, rune1 := range regexChars {
 		s = strings.ReplaceAll(s, string(rune1), "")
