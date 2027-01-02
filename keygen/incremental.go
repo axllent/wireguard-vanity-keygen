@@ -1,6 +1,7 @@
 package keygen
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"math/bits"
@@ -9,6 +10,7 @@ import (
 
 	"filippo.io/edwards25519"
 	"filippo.io/edwards25519/field"
+	fp "github.com/cloudflare/circl/math/fp25519"
 )
 
 const (
@@ -25,14 +27,14 @@ const (
 	// maxKeyChars is the length of a base64-encoded key
 	maxKeyChars = (KeySize + 2) / 3 * 4
 
-	// maxFilterChars is the number of leading base64 characters held in 64 bits
+	// maxFilterChars is the number of whole base64 characters held in 64 bits
 	maxFilterChars = 10
 
 	base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 )
 
 // montgomeryA is the curve constant in v^2 = u^3 + A*u^2 + u
-var montgomeryA = smallElement(486662)
+var montgomeryA = fp.Elt(smallElement(486662).Bytes())
 
 // sqrtMinusAPlus2 is used to convert Edwards points to Montgomery points
 var sqrtMinusAPlus2 = func() *field.Element {
@@ -56,8 +58,11 @@ func smallElement(n uint64) *field.Element {
 
 // montgomeryPoint is a point in affine Montgomery coordinates.
 // The encoded u-coordinate is the X25519 public key.
+//
+// fp25519 is faster than the field package used for setup. Its results are not always
+// fully reduced, so Modp is required before using one as a public key.
 type montgomeryPoint struct {
-	u, v field.Element
+	u, v fp.Elt
 }
 
 // set converts p, which can not be the identity:
@@ -66,15 +71,16 @@ type montgomeryPoint struct {
 //	v = sqrt(-(A+2)) * u * Z/X
 func (m *montgomeryPoint) set(p *edwards25519.Point) {
 	x, y, z, _ := p.ExtendedCoordinates()
-	var sum, inv field.Element
+	var sum, inv, u, v field.Element
 	sum.Add(z, y)
 	inv.Subtract(z, y)
 	inv.Multiply(&inv, x)
 	inv.Invert(&inv) // 1 / (X * (Z-Y))
 	inv.Multiply(&inv, &sum)
-	m.u.Multiply(&inv, x)
-	m.v.Multiply(&inv, z)
-	m.v.Multiply(&m.v, sqrtMinusAPlus2)
+	u.Multiply(&inv, x)
+	v.Multiply(&inv, z)
+	v.Multiply(&v, sqrtMinusAPlus2)
+	m.u, m.v = fp.Elt(u.Bytes()), fp.Elt(v.Bytes())
 }
 
 // walkerOffsets returns the public keys of the differences from the centre of a batch.
@@ -110,7 +116,7 @@ type keyWalker struct {
 
 	public [walkerBatchSize]Key
 
-	diffs, products [walkerPairs + 1]field.Element
+	diffs, products [walkerPairs + 1]fp.Elt
 }
 
 // newKeyWalker returns a keyWalker with a random starting point
@@ -158,55 +164,59 @@ func (w *keyWalker) fill() {
 	w.next = w.batchStart.add(walkerBatchSize * walkerStep)
 
 	c := w.centre
-	inv := new(field.Element).One()
+	var inv fp.Elt
+	fp.SetOne(&inv)
 	for i := range w.offsets {
-		w.diffs[i].Subtract(&w.offsets[i].u, &c.u)
-		w.products[i].Set(inv)
-		inv.Multiply(inv, &w.diffs[i])
+		fp.Sub(&w.diffs[i], &w.offsets[i].u, &c.u)
+		w.products[i] = inv
+		fp.Mul(&inv, &inv, &w.diffs[i])
 	}
-	inv.Invert(inv)
+	fp.Inv(&inv, &inv)
 
-	var divisor, slope, u, sumA, sumAP, minusV field.Element
-	sumA.Add(&c.u, montgomeryA)
-	minusV.Negate(&c.v)
+	var divisor, slope, u, sumA, sumAP, minusV fp.Elt
+	fp.Add(&sumA, &c.u, &montgomeryA)
+	fp.Neg(&minusV, &c.v)
 
 	// invert sets divisor to 1 / diffs[i], and must be called from the last to the first
 	invert := func(i int) {
-		divisor.Multiply(inv, &w.products[i])
-		inv.Multiply(inv, &w.diffs[i])
+		fp.Mul(&divisor, &inv, &w.products[i])
+		fp.Mul(&inv, &inv, &w.diffs[i])
 	}
 
 	// the centre of the next batch also needs the v-coordinate
 	p := &w.offsets[walkerPairs]
 	invert(walkerPairs)
-	slope.Add(&p.v, &minusV)
-	slope.Multiply(&slope, &divisor)
-	w.centre.u.Square(&slope)
-	w.centre.u.Subtract(&w.centre.u, &sumA)
-	w.centre.u.Subtract(&w.centre.u, &p.u)
-	w.centre.v.Subtract(&c.u, &w.centre.u)
-	w.centre.v.Multiply(&w.centre.v, &slope)
-	w.centre.v.Subtract(&w.centre.v, &c.v)
+	fp.Add(&slope, &p.v, &minusV)
+	fp.Mul(&slope, &slope, &divisor)
+	fp.Sqr(&w.centre.u, &slope)
+	fp.Sub(&w.centre.u, &w.centre.u, &sumA)
+	fp.Sub(&w.centre.u, &w.centre.u, &p.u)
+	fp.Sub(&w.centre.v, &c.u, &w.centre.u)
+	fp.Mul(&w.centre.v, &w.centre.v, &slope)
+	fp.Sub(&w.centre.v, &w.centre.v, &c.v)
 
-	copy(w.public[walkerPairs][:], c.u.Bytes())
+	fp.Modp(&c.u)
+	w.public[walkerPairs] = Key(c.u)
 	for i := walkerPairs - 1; i >= 0; i-- {
 		p := &w.offsets[i]
 		invert(i)
-		sumAP.Add(&sumA, &p.u)
+		fp.Add(&sumAP, &sumA, &p.u)
 
 		// C+P
-		slope.Add(&minusV, &p.v)
-		slope.Multiply(&slope, &divisor)
-		u.Square(&slope)
-		u.Subtract(&u, &sumAP)
-		copy(w.public[walkerPairs+1+i][:], u.Bytes())
+		fp.Add(&slope, &minusV, &p.v)
+		fp.Mul(&slope, &slope, &divisor)
+		fp.Sqr(&u, &slope)
+		fp.Sub(&u, &u, &sumAP)
+		fp.Modp(&u)
+		w.public[walkerPairs+1+i] = Key(u)
 
 		// C-P
-		slope.Subtract(&minusV, &p.v)
-		slope.Multiply(&slope, &divisor)
-		u.Square(&slope)
-		u.Subtract(&u, &sumAP)
-		copy(w.public[walkerPairs-1-i][:], u.Bytes())
+		fp.Sub(&slope, &minusV, &p.v)
+		fp.Mul(&slope, &slope, &divisor)
+		fp.Sqr(&u, &slope)
+		fp.Sub(&u, &u, &sumAP)
+		fp.Modp(&u)
+		w.public[walkerPairs-1-i] = Key(u)
 	}
 }
 
@@ -229,9 +239,9 @@ func (k PrivateKey) add(n uint64) PrivateKey {
 	return k
 }
 
-// prefixFilter tests the leading bits of a public key, which avoids having to
+// prefixFilter tests 64 bits of a public key, usually the first, which avoids having to
 // base64-encode every key. It has a bitmask of the allowed base64 values for each
-// leading character, up to maxFilterChars.
+// character, up to maxFilterChars.
 type prefixFilter []uint64
 
 const anyBase64Char = ^uint64(0)
@@ -247,7 +257,7 @@ func base64Mask(alphabet string, allowed func(c rune) bool) uint64 {
 	return mask
 }
 
-// mayMatch returns whether a key starting with the given 64 bits (big-endian) is allowed
+// mayMatch returns whether the given 64 bits (big-endian) of a key are allowed
 func (f prefixFilter) mayMatch(prefix uint64) bool {
 	for _, mask := range f {
 		if mask>>(prefix>>58)&1 == 0 {
@@ -359,14 +369,15 @@ func (w *worker) isCandidate(pub *Key) bool {
 
 	encoded := false
 	for i := range w.regexes {
-		if !w.regexes[i].mayMatch(prefix) {
+		m := &w.regexes[i]
+		if !m.mayMatch(binary.BigEndian.Uint64(pub[m.offset:])) {
 			continue
 		}
 		if !encoded {
 			w.encode(pub)
 			encoded = true
 		}
-		if w.regexes[i].fast.Match(w.buf[:]) {
+		if bytes.Contains(w.buf[:], m.literal) && m.fast.Match(w.buf[:]) {
 			return true
 		}
 	}
@@ -378,12 +389,21 @@ func (w *worker) encode(pub *Key) {
 	base64.StdEncoding.Encode(w.buf[:], pub[:])
 	if !w.c.CaseSensitive {
 		for i, b := range w.buf {
-			if b >= 'A' && b <= 'Z' {
-				w.buf[i] = b + 'a' - 'A'
-			}
+			w.buf[i] = lowerASCII[b]
 		}
 	}
 }
+
+// lowerASCII is a lookup table, as branching on random characters is slow
+var lowerASCII = func() (table [256]byte) {
+	for i := range table {
+		table[i] = byte(i)
+		if i >= 'A' && i <= 'Z' {
+			table[i] += 'a' - 'A'
+		}
+	}
+	return table
+}()
 
 // report runs the callback for each search matched by key i of the current batch,
 // returning whether there were any.
