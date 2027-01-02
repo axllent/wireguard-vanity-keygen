@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0]
+
+- Increase key generation speed by around 45%, by using `github.com/cloudflare/circl` for the calculations (#48)
+- Increase the speed of regular expression searches with fixed gaps (such as `^.{5}word`, around 5x faster), repeats, or text anywhere in the key (around 2x faster) (#48)
+- Create JSON files which are only readable by the current user, as they contain private keys. The permissions of existing files are not changed
+- Correct the documented speed of regular expression searches
+- Update Go & Github Actions dependencies
+
 ## [1.1.0]
 
 - Generate keys in batches instead of one at a time, which is around 500x faster (from ~33,000 to ~16,500,000 keys per second using 3 threads on an Intel i7-7600U)
