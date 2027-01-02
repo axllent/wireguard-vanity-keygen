@@ -18,6 +18,11 @@ func TestRegexMatcher(t *testing.T) {
 		// character classes, escapes, flags
 		`[048]=$`, `^\S[[:alpha:]]k`, `^\d\d`, `^\x41`, `^\Qa+\E`, `\bab\b`, `a{2,3}`, `^[A-C]`, `^A`,
 		`^(?-i)a`, `^(?-i)A`, `(?m)^a`, `^\D\W`, `^[[:^digit:]][[:upper:]]`,
+		// repeats, and filters which skip the first characters
+		`^.{4}a`, `^.{5}ab`, `^.{3,5}ab`, `^(..)+ab`, `^(.{4}){2,}a`, `^.{2}(.|..){2}a`, `^(ab|.{4})c`, `^.{4}(a|)b`, `^(?:.{4}a)?b`,
+		`^(a|b){2}`, `^[^a]{2}b{1,2}c`, `^(a+.){2}`, `^(a+b){0,2}c`, `^.{4}(?-i)A`, `^.{0}a`, `^.{28}a`, `^.{32}a`, `^.{36}a`, `^.{42}[048]`, `^.{43}=`, `^.{1000}a`,
+		// literals
+		`a.{4}=$`, `ab.{3}c`, `(^|x)ab`, `ab|^c`, `a+b+c`, `(?-i)aB`, `ab$|cd`, `(ab){2}`, `=$`, `(?-i)A`,
 	}
 
 	var keys []Key
@@ -53,19 +58,30 @@ func TestRegexPrefixFilter(t *testing.T) {
 	tests := []struct {
 		pattern string
 		want    []int // number of values allowed for each character
+		offset  int
 	}{
-		{`(?i)^pc7[+/]`, []int{2, 2, 1, 2}},
-		{`(?i)^(best|next)[/+]`, []int{4, 2, 4, 2, 2}},
-		{`(?i)^(a|bc)d`, []int{4}},
-		{`(?i)^ab+c`, []int{2, 2}},
-		{`(?i)^.a`, []int{64, 2}},
-		{`(?i)^a?b`, nil},
-		{`(?i)^a|b`, nil},
-		{`(?i)word`, nil},
-		{`(?i)^abcdefghijklmnop`, []int{2, 2, 2, 2, 2, 2, 2, 2, 2, 2}},
+		{`(?i)^pc7[+/]`, []int{2, 2, 1, 2}, 0},
+		{`(?i)^(best|next)[/+]`, []int{4, 2, 4, 2, 2}, 0},
+		{`(?i)^(a|bc)d`, []int{4}, 0},
+		{`(?i)^ab+c`, []int{2, 2}, 0},
+		{`(?i)^.a`, []int{64, 2}, 0},
+		{`(?i)^a?b`, nil, 0},
+		{`(?i)^a|b`, nil, 0},
+		{`(?i)word`, nil, 0},
+		{`(?i)^a{2}b`, []int{2, 2, 2}, 0},
+		{`(?i)^a{2,}b`, []int{2, 2}, 0},
+		{`(?i)^(ab+){2}`, []int{2, 2}, 0},
+		{`(?i)^.{3}a`, []int{64, 64, 64, 2}, 0},
+		{`(?i)^.{5}test`, []int{64, 2, 2, 2, 2}, 3},
+		{`(?i)^.{32}a`, []int{2}, 24},
+		{`(?i)^.{36}a`, []int{64, 64, 64, 64, 2}, 24}, // the last 64 bits
+		{`(?i)^abcdefghijklmnop`, []int{2, 2, 2, 2, 2, 2, 2, 2, 2, 2}, 0},
 	}
 	for _, tt := range tests {
 		m := newRegexMatcher(regexp.MustCompile(tt.pattern), nil, false)
+		if m.offset != tt.offset {
+			t.Errorf("%s: offset is %d, want %d", tt.pattern, m.offset, tt.offset)
+		}
 		if len(m.prefixFilter) != len(tt.want) {
 			t.Errorf("%s: filter has %d characters, want %d", tt.pattern, len(m.prefixFilter), len(tt.want))
 			continue

@@ -41,7 +41,7 @@ Options:
 
 ```
 $ wireguard-vanity-keygen -l 3 test pc1/ "^pc7[+/]"
-Calculating speed: 16,559,652 calculations per second using 3 CPU cores
+Calculating speed: 23,971,713 calculations per second using 3 CPU cores
 Case-insensitive search, exiting after 3 results
 Probability for "test": 1 in 1,048,576 (approx 0 seconds per match)
 Probability for "pc1/": 1 in 4,194,304 (approx 0 seconds per match)
@@ -69,17 +69,17 @@ or build from source `go install github.com/axllent/wireguard-vanity-keygen@late
 
 To give you a rough idea of how long it will take to generate keys, the following table lists
 estimated timings to find a matching key on a system that reported
-"`Calculating speed: 16,500,000 calculations per second using 3 CPU cores`" (an Intel i7-7600U laptop) when it started:
+"`Calculating speed: 24,500,000 calculations per second using 3 CPU cores`" (an Intel i7-7600U laptop) when it started:
 
 | Length  | Case-insensitive | Case-sensitive |
 | :------ | :--------------- | :------------- |
 | 3 chars | 0 seconds        | 0 seconds      |
 | 4 chars | 0 seconds        | 1 second       |
-| 5 chars | 2 seconds        | 1 minute       |
-| 6 chars | 1 minute         | 1.25 hours     |
-| 7 chars | 35 minutes       | 3 days         |
-| 8 chars | 18 hours         | 6.5 months     |
-| 9 chars | 3.5 weeks        | 35 years       |
+| 5 chars | 1 second         | 45 seconds     |
+| 6 chars | 45 seconds       | 45 minutes     |
+| 7 chars | 23 minutes       | 2 days         |
+| 8 chars | 12.5 hours       | 4.5 months     |
+| 9 chars | 2.5 weeks        | 23 years       |
 
 Note that the above timings are for finding a matching key for a single search term.
 Passing multiple search terms will not substantially increase the time to find any single term, but the time to find
@@ -93,9 +93,15 @@ Of course, your mileage will differ, depending on the number, and speed, of your
 ## Regular Expressions
 
 Since each additional letter in a search term increases the search time exponentially, searching using a regular expression may
-reduce the time considerably. Expressions which start with `^` and a fixed set of characters, such as examples 4 and 5 below, are
-about as fast as a plain search term. Others take longer to check (around 3 to 7 times longer in our tests), which also slows
-down any other search terms used at the same time. Here are some examples:
+reduce the time considerably. The speed depends on the expression, and a slow one also slows down any other search terms used at
+the same time. In our tests:
+
+- Expressions which start with `^` and a fixed number of characters, such as examples 4 and 5 below, or `^.{5}word`, are about as
+  fast as a plain search term.
+- Expressions which start with fixed text that can be anywhere in the key, such as examples 1 and 3, take about twice as long to check.
+- Others, such as example 2 or `(word1|word2)`, can take from 6 to 25 times as long to check.
+
+Here are some examples:
 
 1. `.*word.*` - find word anywhere in the key (`word.*` and `.*word` will also work)
 2. `^.{0,10}word` - find word anywhere in the first 10 letters of the key
