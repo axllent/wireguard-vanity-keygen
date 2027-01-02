@@ -208,7 +208,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error encoding JSON: %v\n", err)
 			os.Exit(1)
 		}
-		if err := os.WriteFile(jsonFile, data, 0644); err != nil {
+		// contains private keys, so only readable by the user
+		if err := os.WriteFile(jsonFile, data, 0600); err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing JSON file: %v\n", err)
 			os.Exit(1)
 		}

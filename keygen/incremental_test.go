@@ -66,7 +66,7 @@ func TestWalkerOffsets(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := new(edwards25519.Point).ScalarBaseMult(s).BytesMontgomery()
-		if !bytes.Equal(offsets[i].u.Bytes(), want) {
+		if !bytes.Equal(offsets[i].u[:], want) {
 			t.Fatalf("offset %d is not %d * B", i, n)
 		}
 	}

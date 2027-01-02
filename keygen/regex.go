@@ -14,8 +14,12 @@ type regexMatcher struct {
 
 	// fast gives the same results as regex for the text being searched
 	fast *regexp.Regexp
+	// literal is text which every match contains, if known
+	literal []byte
 	// prefixFilter is empty, allowing any key, if nothing is known about the first characters
 	prefixFilter
+	// offset is the first byte of the key which prefixFilter applies to
+	offset int
 }
 
 func newRegexMatcher(regex *regexp.Regexp, counter *AtomicCounter, caseSensitive bool) regexMatcher {
@@ -38,9 +42,28 @@ func newRegexMatcher(regex *regexp.Regexp, counter *AtomicCounter, caseSensitive
 
 	if tree.Op == syntax.OpConcat && tree.Sub[0].Op == syntax.OpBeginText {
 		m.prefixFilter, _ = leadingConcat(tree.Sub[1:], alphabet)
+		// Skip leading groups of any 4 characters (3 bytes), as in "^.{5}word",
+		// while there are still 64 bits left to test
+		for len(m.prefixFilter) > 4 && m.offset+3+8 <= KeySize && allowsAny(m.prefixFilter[:4]) {
+			m.prefixFilter = m.prefixFilter[4:]
+			m.offset += 3
+		}
 		m.prefixFilter = m.prefixFilter[:min(len(m.prefixFilter), maxFilterChars)]
 	}
+
+	literal, _ := m.fast.LiteralPrefix()
+	m.literal = []byte(literal)
 	return m
+}
+
+// allowsAny returns whether the filter allows any characters
+func allowsAny(f prefixFilter) bool {
+	for _, mask := range f {
+		if mask != anyBase64Char {
+			return false
+		}
+	}
+	return true
 }
 
 // lowerLiterals replaces case-insensitive literals with lowercase ones. These are
@@ -86,6 +109,20 @@ func leadingChars(re *syntax.Regexp, alphabet string) (prefixFilter, bool) {
 
 	case syntax.OpCapture:
 		return leadingChars(re.Sub[0], alphabet)
+
+	case syntax.OpRepeat:
+		if re.Min == 0 {
+			return nil, false
+		}
+		unit, complete := leadingChars(re.Sub[0], alphabet)
+		if !complete {
+			return unit, false
+		}
+		var filter prefixFilter
+		for range re.Min {
+			filter = append(filter, unit...)
+		}
+		return filter, re.Min == re.Max
 
 	case syntax.OpPlus:
 		filter, _ := leadingChars(re.Sub[0], alphabet)
